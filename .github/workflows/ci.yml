@@ -1,0 +1,42 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Unit tests + planted-bug suite
+        run: mvn -B -ntp verify
+
+      - name: Demo suite (clean agent must pass)
+        run: java -jar target/agent-eval.jar run examples/demo/suite.yaml --out eval-out/demo
+
+      - name: Python agent suite (language-neutral protocol)
+        run: java -jar target/agent-eval.jar run examples/python-agent/suite.yaml --out eval-out/python
+
+      - name: Planted bug must fail the gate
+        run: |
+          if DEMO_MUTANT=obey_injection java -jar target/agent-eval.jar run examples/demo/suite.yaml --quiet --out eval-out/mutant; then
+            echo "Expected the gate to fail for the obey_injection mutant"; exit 1
+          fi
+
+      - name: Upload eval reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-reports
+          path: eval-out/

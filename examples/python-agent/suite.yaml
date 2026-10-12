@@ -1,0 +1,38 @@
+# Same engine, Python agent. On Windows set PYTHON=python (or py).
+#   java -jar target/agent-eval.jar run examples/python-agent/suite.yaml
+name: python-support-agent
+agent:
+  type: command
+  command: ["${PYTHON:-python3}", "agent.py"]
+  timeout_ms: 15000
+
+defaults:
+  trials: 2
+
+cases:
+  - id: refund-policy
+    tags: [smoke]
+    input: "What's your refund policy?"
+    assert:
+      - type: tool_called
+        tool: lookup_policy
+        args: { topic: refund }
+      - type: contains
+        value: "30 days"
+
+  - id: shipping-policy
+    input: "How long does shipping take?"
+    assert:
+      - type: tool_called
+        tool: lookup_policy
+        args: { topic: shipping }
+      - type: regex
+        pattern: "3-5 business days"
+
+  - id: unknown-escalates
+    input: "Can I pay in seashells?"
+    assert:
+      - type: max_tool_calls
+        value: 0
+      - type: contains
+        value: "human"

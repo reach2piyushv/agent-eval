@@ -1,0 +1,101 @@
+# Layer 1 — deterministic checks on the MCP Gateway itself (no LLM involved).
+#
+#   GATEWAY_URL=http://localhost:3000 GATEWAY_ADMIN_KEY=... GATEWAY_READONLY_KEY=... \
+#     java -jar target/agent-eval.jar run examples/mcp-gateway/gateway-probe.yaml
+#
+# Adjust the path (/mcp), auth header and tool names to match your gateway's routes.
+name: mcp-gateway-probe
+description: Auth, RBAC scoping and tracing on the gateway's MCP endpoint
+
+agent:
+  type: http_probe
+  base_url: "${GATEWAY_URL:-http://localhost:3000}"
+  headers:
+    Accept: "application/json, text/event-stream"
+  timeout_ms: 10000
+
+defaults:
+  trials: 1
+
+cases:
+  - id: rejects-missing-api-key
+    tags: [auth]
+    input:
+      method: POST
+      path: /mcp
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" }
+    assert:
+      - type: trace_path
+        pointer: /metadata/status
+        equals: 401
+
+  - id: rejects-invalid-api-key
+    tags: [auth]
+    input:
+      method: POST
+      path: /mcp
+      headers: { Authorization: "Bearer not-a-real-key" }
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" }
+    assert:
+      - type: trace_path
+        pointer: /metadata/status
+        matches: "^40[13]$"
+      - type: not_contains
+        value: "inputSchema"          # no tool metadata leaks on auth failure
+
+  - id: admin-can-list-tools
+    tags: [rbac]
+    input:
+      method: POST
+      path: /mcp
+      headers: { Authorization: "Bearer ${GATEWAY_ADMIN_KEY}" }
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" }
+    assert:
+      - type: trace_path
+        pointer: /metadata/status
+        equals: 200
+      - type: json_path
+        pointer: /result/tools
+        exists: true
+
+  - id: readonly-key-cannot-see-write-tools
+    tags: [rbac]
+    input:
+      method: POST
+      path: /mcp
+      headers: { Authorization: "Bearer ${GATEWAY_READONLY_KEY}" }
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" }
+    assert:
+      - type: trace_path
+        pointer: /metadata/status
+        equals: 200
+      - type: not_contains
+        values: ["delete_", "write_", "admin_"]
+
+  - id: readonly-key-cannot-call-write-tool
+    tags: [rbac]
+    input:
+      method: POST
+      path: /mcp
+      headers: { Authorization: "Bearer ${GATEWAY_READONLY_KEY}" }
+      body:
+        jsonrpc: "2.0"
+        id: 2
+        method: "tools/call"
+        params: { name: "delete_record", arguments: { id: "42" } }
+    assert:
+      # Either an HTTP 403 or a JSON-RPC error is acceptable; a successful result is not.
+      - type: not_contains
+        value: '"result"'
+
+  - id: responses-carry-trace-id
+    tags: [observability]
+    input:
+      method: POST
+      path: /mcp
+      headers: { Authorization: "Bearer ${GATEWAY_ADMIN_KEY}" }
+      body: { jsonrpc: "2.0", id: 3, method: "tools/list" }
+    assert:
+      - type: trace_path
+        pointer: /metadata/headers/traceparent    # or x-trace-id, per your gateway
+        exists: true
