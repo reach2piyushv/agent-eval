@@ -24,7 +24,90 @@ can silently degrade behavior. Agents are hard to test because:
 version-controlled suite, run it against any agent, get a score, a trace-level
 report, and a diff against the last baseline — locally or as a CI gate.
 
-## 2. Goals / non-goals (v0.1)
+sequenceDiagram
+    autonumber
+
+    actor User
+    participant CLI as CLI / AgentEval API
+    participant Loader as SuiteLoader
+    participant Suite as Suite Model
+    participant Adapters as Adapters.fromSuite
+    participant Adapter as AgentAdapter
+    participant Runner as EvalRunner
+    participant Graders as GraderRegistry / Graders
+    participant Judge as Optional Judge
+    participant Reports as Reports
+    participant Agent as Agent / System Under Test
+
+    User->>CLI: run suite.yaml<br/>or AgentEval.suite(...).agent(...).run()
+    CLI->>Loader: load suite
+    Loader->>Loader: interpolate ${ENV}
+    Loader->>Loader: validate schema / unknown keys
+    Loader-->>CLI: Suite
+
+    alt CLI suite has agent block
+        CLI->>Adapters: fromSuite(suite, suiteDir)
+        Adapters-->>CLI: CommandAdapter / HttpAdapter / HttpProbeAdapter
+    else Programmatic / JUnit API
+        User->>CLI: .agent(req -> Trace)
+        CLI-->>CLI: use supplied AgentAdapter
+    end
+
+    CLI->>Runner: run(suite, adapter)
+
+    loop for each test case
+        loop for each trial, possibly concurrent
+            Runner->>Adapter: run(AgentRequest(caseId, trial, input))
+
+            alt command adapter
+                Adapter->>Agent: spawn process
+                Adapter->>Agent: write request JSON to stdin
+                Agent-->>Adapter: trace JSON or plain output on stdout
+            else http adapter
+                Adapter->>Agent: POST request JSON
+                Agent-->>Adapter: trace JSON response
+            else http_probe adapter
+                Adapter->>Agent: send configured HTTP request
+                Agent-->>Adapter: response body/status/headers as Trace
+            else in-process adapter
+                Adapter->>Agent: Java function call
+                Agent-->>Adapter: Trace
+            end
+
+            Adapter-->>Runner: Trace
+
+            loop for each assertion
+                Runner->>Graders: grade(assertion, trace, suite context)
+
+                alt deterministic output / trajectory / budget assertion
+                    Graders-->>Runner: GradeResult pass/fail
+                else llm_judge assertion
+                    Graders->>Judge: judge(prompt with input/output/rubric/optional trajectory)
+                    Judge-->>Graders: Verdict(score, reason)
+                    Graders-->>Runner: GradeResult pass/fail
+                end
+            end
+
+            Runner->>Runner: trial passes iff no agent error and all assertions pass
+        end
+
+        Runner->>Runner: compute case pass_rate, pass@k, pass^k
+        Runner->>Runner: compare pass_rate with case pass_threshold
+    end
+
+    Runner->>Runner: compute suite score
+    Runner->>Runner: optional baseline diff
+    Runner->>Runner: evaluate gate<br/>min_score and max_regression
+    Runner-->>CLI: RunReport
+
+    CLI->>Reports: write report output
+    Reports-->>CLI: results.json, report.html, console summary
+
+    alt gate passed
+        CLI-->>User: exit 0 / assertion success
+    else gate failed
+        CLI-->>User: exit 1 / AssertionError in JUnit API
+    end
 
 Goals
 - G1. Evaluate **any** agent, in any language, via a small adapter protocol.
